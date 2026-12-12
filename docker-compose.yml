@@ -1,0 +1,28 @@
+# Ollama runs natively on the Mac (Docker on macOS cannot use the Apple GPU).
+# Containers reach it through host.docker.internal.
+x-common: &common
+  build: .
+  image: spec-lens:local
+  env_file:
+    - path: .env
+      required: false # the indexer needs no Slack tokens
+  environment:
+    OLLAMA_URL: http://host.docker.internal:11434
+    REPO_PATH: /repo
+    DATA_DIR: /app/data
+  volumes:
+    - ./data:/app/data
+
+services:
+  bot:
+    <<: *common
+    restart: unless-stopped
+
+  # docker compose run --rm indexer
+  indexer:
+    <<: *common
+    profiles: [tools]
+    command: ["npx", "tsx", "src/indexer/main.ts"]
+    volumes:
+      - ./data:/app/data
+      - ${FRONT_SERVICE_PATH:-../front-service}:/repo:ro

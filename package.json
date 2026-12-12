@@ -1,0 +1,20 @@
+{
+  "name": "spec-lens",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "index": "tsx src/indexer/main.ts",
+    "ask": "tsx src/cli.ts",
+    "bot": "tsx src/bot.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@slack/bolt": "^5.2.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8"
+  }
+}
