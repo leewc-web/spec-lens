@@ -6,15 +6,22 @@ front-service 코드베이스에 대해 슬랙에서 질문하면 코드 근거�
 ## 구조
 
 ```
-인덱서 (front-service 커밋 하나를 대상으로 실행)
-  1. git ls-files로 packages/*/src 의 .ts/.tsx 수집
-     (생성된 types/api/*.d.ts, 테스트, 스토리는 제외)
+인덱서 (기본값: git fetch 후 origin/main 커밋을 대상으로 실행)
+  1. 작업 트리가 아니라 커밋에서 파일을 읽음 → 출처 링크의 커밋과 내용이 항상 일치
+     - packages/*/src 의 .ts/.tsx (생성된 types/api/*.d.ts, 테스트, 스토리 제외)
+     - .md 문서 (CONTEXT.md 용어집, docs/adr 등. .claude/.github, static/hosts.md 제외)
   2. TypeScript AST로 최상위 심볼(enum, type, 함수, 상수 맵…) 단위로 자름. JSDoc 포함
-  3. 청크 안의 i18n 키를 ko/translation.json 의 한글 문구로 풀어서 덧붙임
-  4. 임베딩 → data/chunks.jsonl, data/embeddings.bin, data/meta.json
+     - 4,000자가 넘는 심볼(큰 화면 컴포넌트)은 내부 문장 단위로 약 3,000자씩 나눔 ("부분 3/18")
+     - "use client", `export default Name` 같은 의미 없는 문장은 제외
+     - 이웃한 짧은 상수(200자 미만)는 한 청크로 합침. 타입 정의는 짧아도 따로 둠
+  3. 메타데이터: 패키지, 도메인(src/domains|features/<도메인>), import로 참조하는 심볼의 정의 위치
+  4. 청크 안의 i18n 키를 ko/translation.json 의 한글 문구로 풀어서 덧붙임
+  5. 임베딩 → data/chunks.jsonl, data/embeddings.bin, data/meta.json
 
 봇 / CLI
-  질문 → 벡터 검색 + BM25 키워드 검색 → 순위 합산(RRF) → 상위 12개 근거
+  질문 → 범위 표현("웹뷰" 등)은 패키지 필터로만 쓰고 검색어에서는 뺌
+       → 벡터 검색 + BM25 키워드 검색 → 순위 합산(RRF) → 상위 12개 근거
+       → 근거가 import·참조하는 타입/데이터 상수 정의를 최대 6개 더 붙임 (여러 근거가 함께 참조하는 것 우선)
        → LLM이 근거만으로 답변 → 커밋 SHA 고정 GitHub 링크를 출처로 붙임
 ```
 
@@ -31,7 +38,7 @@ ollama pull qwen3.5:35b            # 답변 LLM 22GB
 
 # 2) 인덱싱 + 터미널에서 질문
 npm install
-npm run index                      # REPO_PATH 기본값: ../front-service
+npm run index                      # REPO_PATH 기본값: ../front-service, INDEX_REF 기본값: origin/main
 npm run ask -- "웹뷰의 주문 상태는 뭐뭐 있어?"
 SEARCH_ONLY=1 npm run ask -- "..."  # LLM 없이 검색 결과만 확인
 
@@ -43,6 +50,7 @@ npm run bot
 Docker로 띄울 때(Ollama는 위처럼 Mac에서 실행 중이어야 함):
 
 ```bash
+git -C ../front-service fetch      # 컨테이너는 저장소를 읽기 전용으로 마운트해 fetch를 못 하므로 먼저 호스트에서
 docker compose run --rm indexer    # 인덱싱
 docker compose up -d bot           # 봇
 ```
@@ -66,4 +74,4 @@ docker compose up -d bot           # 봇
 
 - `src/search/index.ts`의 `PACKAGE_ALIASES`: 질문 속 표현("웹뷰", "웹사이트" 등)을 검색할 패키지로 바꾸는 규칙
 - `src/answer.ts`의 `SYSTEM`: 답변 형식 규칙
-- 코드가 바뀌면 `npm run index`를 다시 실행하고 봇을 재시작
+- 코드가 바뀌면 `npm run index`를 다시 실행하고 봇을 재시작 (전체 재인덱싱은 M4 Pro 기준 약 40분)

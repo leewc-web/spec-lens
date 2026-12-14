@@ -20,7 +20,14 @@ function evidence(chunks: Chunk[]): string {
     .map((c, i) => {
       const code = c.code.length > MAX_CODE_CHARS ? `${c.code.slice(0, MAX_CODE_CHARS)}\n// …(생략)` : c.code
       const labels = c.i18n.length ? `\n화면 문구(ko):\n${c.i18n.join("\n")}` : ""
-      return `[${i + 1}] ${c.file}:${c.startLine}-${c.endLine} (${c.symbol})\n\`\`\`ts\n${code}\n\`\`\`${labels}`
+      const notes = [
+        c.symbol,
+        c.part && `${c.part[1]}개로 나뉜 것 중 ${c.part[0]}번째`,
+        c.domain && `도메인: ${c.domain}`,
+        c.kind === "doc" && "문서",
+      ].filter(Boolean)
+      const lang = c.kind === "doc" ? "md" : "ts"
+      return `[${i + 1}] ${c.file}:${c.startLine}-${c.endLine} (${notes.join(", ")})\n\`\`\`${lang}\n${code}\n\`\`\`${labels}`
     })
     .join("\n\n")
 }
@@ -35,7 +42,9 @@ function sources(index: CodeIndex, chunks: Chunk[], reply: string, format: Forma
     const n = i + 1
     if (cited.size && !cited.has(n)) return []
     const loc = `${c.file}:${c.startLine}`
-    const url = repoUrl ? `${repoUrl}/blob/${commit}/${c.file}#L${c.startLine}-L${c.endLine}` : null
+    // GitHub ignores #L anchors on rendered markdown; ?plain=1 shows the source so the lines resolve.
+    const plain = c.file.endsWith(".md") ? "?plain=1" : ""
+    const url = repoUrl ? `${repoUrl}/blob/${commit}/${c.file}${plain}#L${c.startLine}-L${c.endLine}` : null
     return format === "slack" && url ? [`[${n}] <${url}|${loc}>`] : [`[${n}] ${loc}`]
   })
   return `근거 (commit ${commit.slice(0, 9)}):\n${lines.join("\n")}`

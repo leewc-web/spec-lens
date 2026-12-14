@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import { files } from "../config.ts"
-import { searchText } from "../indexer/chunk.ts"
+import { searchText, TYPE_KINDS } from "../indexer/chunk.ts"
 import { embed } from "../ollama.ts"
 import type { Chunk, IndexMeta } from "../types.ts"
 import { tokenize } from "./tokenize.ts"
@@ -11,14 +11,28 @@ const QUERY_INSTRUCTION =
 
 /** Which packages a question is about. Webview code imports core, so core always comes along. */
 const PACKAGE_ALIASES: [RegExp, string[]][] = [
-  [/웹뷰|webview|앱 ?안|인앱/i, ["wowpass-webview", "core"]],
+  // "앱 안" only as its own word ("앱 안에서"), not the start of "앱 안내"
+  [/웹뷰|webview|앱 ?안(?=에서|에|의|[^가-힣]|$)|인앱/i, ["wowpass-webview", "core"]],
   [/웹사이트|모바일 ?웹|wowpass 웹|pc ?웹/i, ["wowpass", "core"]],
   [/디자인 ?시스템|design[- ]?system/i, ["design-system"]],
 ]
 
-export function detectPackages(question: string): string[] | null {
-  for (const [re, pkgs] of PACKAGE_ALIASES) if (re.test(question)) return pkgs
-  return null
+const PARTICLE = "(?:에서|의|에|은|는|이|가|을|를|도)?"
+
+/**
+ * `topic` is the question without the scope word ("웹뷰의 주문 상태는?" → "주문 상태는?"). The
+ * scope word already did its job as a package filter. Left in the query it pulls both rankings
+ * toward anything that merely says "webview": chunks under packages/wowpass-webview/ outrank the
+ * core definitions the question is about (measured: core `OrderStatus` dense #13 → #1 without it),
+ * and docs mentioning 웹뷰 fill the keyword ranking.
+ */
+export function scopeOf(question: string): { pkgs: string[] | null; topic: string } {
+  for (const [re, pkgs] of PACKAGE_ALIASES) {
+    if (!re.test(question)) continue
+    const topic = question.replace(new RegExp(`(?:${re.source})${PARTICLE}`, re.flags), " ").trim()
+    return { pkgs, topic: topic || question }
+  }
+  return { pkgs: null, topic: question }
 }
 
 class Bm25 {
@@ -58,12 +72,22 @@ class Bm25 {
 const rankOf = (scores: Map<number, number>, allowed: (id: number) => boolean) =>
   [...scores].filter(([id]) => allowed(id)).sort((a, b) => b[1] - a[1]).slice(0, 50).map(([id]) => id)
 
-const TYPE_KINDS = new Set(["enum", "type", "interface"])
 const MAX_EXPANDED = 6
+/**
+ * Definitions worth pulling in next to a hit: types, and small data consts such as status → label
+ * maps. Consts holding a function (components like `Text15`, hooks) are not definitions of anything
+ * the question asks about; they would only use up the slots.
+ */
+const isExpandable = (c: Chunk) =>
+  !c.part &&
+  (TYPE_KINDS.has(c.kind) ||
+    ((c.kind === "const" || c.kind === "group") && c.code.length <= 1500 && !/=>|\bfunction\b/.test(c.code)))
 
 export class CodeIndex {
-  /** Type-like symbol name → its definition chunks, for one-hop reference expansion. */
-  private definitions = new Map<string, Chunk[]>()
+  /** "file#Name" → definition chunk, for references resolved through imports. */
+  private bySymbol = new Map<string, Chunk>()
+  /** Type name → its definitions anywhere, the fallback when a reference was not imported. */
+  private typesByName = new Map<string, Chunk[]>()
 
   private constructor(
     readonly meta: IndexMeta,
@@ -71,27 +95,44 @@ export class CodeIndex {
     private vectors: Float32Array,
     private bm25: Bm25,
   ) {
-    for (const c of chunks.filter((c) => TYPE_KINDS.has(c.kind))) {
-      this.definitions.set(c.symbol, [...(this.definitions.get(c.symbol) ?? []), c])
+    for (const c of chunks.filter(isExpandable)) {
+      // A group's symbol lists only its first few names, so read every declared name from its code.
+      const names = c.kind === "group" ? [...c.code.matchAll(/\b(?:const|let|var)\s+(\w+)/g)].map((m) => m[1]) : c.symbol.split(", ")
+      for (const name of names) this.bySymbol.set(`${c.file}#${name}`, c)
+      if (TYPE_KINDS.has(c.kind)) this.typesByName.set(c.symbol, [...(this.typesByName.get(c.symbol) ?? []), c])
     }
   }
 
   /**
    * Hits like `statusToTextMap` only mention `DeliveryOrderStatusEnum.INIT`; the definition itself
-   * rarely ranks on its own. Pull in definitions of enums/types the hits reference. Names defined
-   * more than once in the repo (e.g. `Props`) are skipped: we cannot tell which one is meant.
+   * rarely ranks on its own. Pull in the definitions the hits reference: imports resolved to their
+   * file, names defined in the hit's own file, and type names defined exactly once in the repo (an
+   * ambiguous `Props` is skipped). A definition several hits share is what the question is about,
+   * so the most-referenced come first; ties go to the higher-ranked hit.
    */
   private expand(hits: Chunk[]): Chunk[] {
-    const seen = new Set(hits.map((c) => c.id))
-    const extra: Chunk[] = []
-    for (const hit of hits) {
-      for (const name of new Set(hit.code.match(/\b[A-Z][A-Za-z0-9]+\b/g) ?? [])) {
-        const defs = this.definitions.get(name)
-        if (defs?.length !== 1 || seen.has(defs[0].id) || extra.length >= MAX_EXPANDED) continue
-        seen.add(defs[0].id)
-        extra.push(defs[0])
+    const inHits = new Set(hits.map((c) => c.id))
+    const votes = new Map<Chunk, { count: number; firstHit: number }>()
+    hits.forEach((hit, rank) => {
+      const referenced = new Set<Chunk>()
+      const note = (def: Chunk | undefined) => def && referenced.add(def)
+      for (const ref of hit.refs) note(this.bySymbol.get(ref))
+      for (const name of new Set(hit.code.match(/\b[A-Za-z_][A-Za-z0-9_]+\b/g) ?? [])) {
+        note(this.bySymbol.get(`${hit.file}#${name}`))
+        const defs = this.typesByName.get(name)
+        if (defs?.length === 1) note(defs[0])
       }
-    }
+      for (const def of referenced) {
+        if (inHits.has(def.id)) continue
+        const v = votes.get(def) ?? { count: 0, firstHit: rank }
+        v.count++
+        votes.set(def, v)
+      }
+    })
+    const extra = [...votes]
+      .sort((a, b) => b[1].count - a[1].count || a[1].firstHit - b[1].firstHit)
+      .slice(0, MAX_EXPANDED)
+      .map(([def]) => def)
     return [...hits, ...extra]
   }
 
@@ -105,10 +146,11 @@ export class CodeIndex {
 
   /** Hybrid search: dense + BM25, merged with reciprocal rank fusion. */
   async search(question: string, topK: number): Promise<Chunk[]> {
-    const pkgs = detectPackages(question)
-    const allowed = (id: number) => !pkgs || pkgs.includes(this.chunks[id].pkg)
+    const { pkgs, topic } = scopeOf(question)
+    // Repo-root docs (CONTEXT.md glossary, ADRs) apply to every package.
+    const allowed = (id: number) => !pkgs || pkgs.includes(this.chunks[id].pkg) || this.chunks[id].pkg === "docs"
 
-    const [q] = await embed([QUERY_INSTRUCTION + question])
+    const [q] = await embed([QUERY_INSTRUCTION + topic])
     const qNorm = Math.hypot(...q) || 1
     const { dim } = this.meta
     const dense = new Map<number, number>()
@@ -119,7 +161,7 @@ export class CodeIndex {
     }
 
     const fused = new Map<number, number>()
-    for (const ranking of [rankOf(dense, allowed), rankOf(this.bm25.score(question), allowed)]) {
+    for (const ranking of [rankOf(dense, allowed), rankOf(this.bm25.score(topic), allowed)]) {
       ranking.forEach((id, rank) => fused.set(id, (fused.get(id) ?? 0) + 1 / (60 + rank)))
     }
     return this.expand([...fused].sort((a, b) => b[1] - a[1]).slice(0, topK).map(([id]) => this.chunks[id]))
