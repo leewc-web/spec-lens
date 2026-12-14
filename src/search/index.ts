@@ -19,7 +19,7 @@ const REPO_ALIASES: [RegExp, string][] = [
 const PACKAGE_ALIASES: [RegExp, string[]][] = [
   // "앱 안" only as its own word ("앱 안에서"), not the start of "앱 안내"
   [/웹뷰|webview|앱 ?안(?=에서|에|의|[^가-힣]|$)|인앱/i, ["wowpass-webview", "core"]],
-  [/웹사이트|모바일 ?웹|wowpass 웹|pc ?웹/i, ["wowpass", "core"]],
+  [/웹사이트|홈페이지|모바일 ?웹|wowpass 웹|pc ?웹/i, ["wowpass", "core"]],
   [/디자인 ?시스템|design[- ]?system/i, ["design-system"]],
 ]
 
@@ -207,12 +207,16 @@ export class CodeIndex {
     // Repo-root docs of front-service (CONTEXT.md glossary, ADRs) apply to every package.
     const inScope = (c: Chunk) => (!repos || repos.includes(c.repo)) && (!pkgs || pkgs.includes(c.pkg) || c.pkg === "docs")
 
+    // Several repos share the slots, and the one with the most matching code would take them all,
+    // so there are more to share (measured on 47 expected chunks over three repos: 36 found with
+    // 12 slots, 37 with 18; with two repos loaded, 33 → 35 of 40).
+    const slots = (repos ?? Object.keys(this.metas)).length === 1 ? topK : Math.ceil(topK * 1.5)
     // "iOS랑 안드로이드에서 같아?" needs both sides: each named repo gets its own share of the slots,
     // otherwise whichever platform words the feature closer to the question takes all of them.
     const hits =
       repos && repos.length > 1
-        ? repos.flatMap((repo) => top(Math.ceil(topK / repos.length), (c) => c.repo === repo))
-        : top(topK, inScope)
+        ? repos.flatMap((repo) => top(Math.ceil(slots / repos.length), (c) => c.repo === repo))
+        : top(slots, inScope)
     return this.expand(hits)
   }
 }

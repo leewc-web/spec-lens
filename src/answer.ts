@@ -16,6 +16,14 @@ const SYSTEM = `너는 한 제품의 코드베이스에 대한 질문에 답하�
 - 질문과 관련 없는 근거는 무시한다.`
 
 const MAX_CODE_CHARS = 4000
+/** What fits the model's context: about 2.2 chars per token measured on this code, minus room for the answer. */
+const MAX_EVIDENCE_CHARS = Math.floor(config.chatContext * 1.8)
+
+/** Keeps the best-ranked chunks that fit. Sent whole, the overflow would be cut off without notice. */
+function withinContext(chunks: Chunk[]): Chunk[] {
+  let total = 0
+  return chunks.filter((c) => (total += Math.min(c.code.length, MAX_CODE_CHARS) + c.i18n.join("\n").length) <= MAX_EVIDENCE_CHARS)
+}
 
 function evidence(chunks: Chunk[]): string {
   return chunks
@@ -66,7 +74,7 @@ export async function answer(
   onPartial?: (soFar: string) => void,
 ): Promise<{ body: string; sources: string }> {
   const formatBody = (text: string) => (format === "slack" ? toSlackMrkdwn(text) : text)
-  const chunks = await index.search(question, config.topK)
+  const chunks = withinContext(await index.search(question, config.topK))
   const reply = await chat(
     SYSTEM,
     `[근거]\n${evidence(chunks)}\n\n[질문]\n${question}`,
