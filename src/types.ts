@@ -1,9 +1,11 @@
 export interface Chunk {
   id: string
+  /** Repo the chunk comes from: "front-service", "mobile-android", "mobile-ios" */
+  repo: string
   file: string
-  /** packages/<pkg>/… → pkg; repo-root docs → "docs" */
+  /** front-service: packages/<pkg>/… → pkg, repo-root docs → "docs". App repos: the repo name */
   pkg: string
-  /** Folder under src/domains or src/features (e.g. "hotel", "delivery"); null outside them */
+  /** Feature folder (e.g. "hotel", "delivery", "balancelimit"); null outside one */
   domain: string | null
   symbol: string
   /** function | const | type | interface | enum | class | export | group | doc */
@@ -19,6 +21,10 @@ export interface Chunk {
   refs: string[]
 }
 
+/** A chunk as a file chunker produces it, before the repo it was read from is attached. */
+export type FileChunk = Omit<Chunk, "repo">
+
+/** One per repo, next to its chunks and vectors. */
 export interface IndexMeta {
   commit: string
   ref: string

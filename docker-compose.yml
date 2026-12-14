@@ -8,7 +8,9 @@ x-common: &common
       required: false # the indexer needs no Slack tokens
   environment:
     OLLAMA_URL: http://host.docker.internal:11434
-    REPO_PATH: /repo
+    REPO_PATH: /repos/front-service
+    ANDROID_REPO_PATH: /repos/mobile-android
+    IOS_REPO_PATH: /repos/mobile-ios
     DATA_DIR: /app/data
   volumes:
     - ./data:/app/data
@@ -18,11 +20,14 @@ services:
     <<: *common
     restart: unless-stopped
 
-  # docker compose run --rm indexer
+  # docker compose run --rm indexer                  (every repo)
+  # docker compose run --rm indexer npx tsx src/indexer/main.ts mobile-android
   indexer:
     <<: *common
     profiles: [tools]
     command: ["npx", "tsx", "src/indexer/main.ts"]
     volumes:
       - ./data:/app/data
-      - ${FRONT_SERVICE_PATH:-../front-service}:/repo:ro
+      - ${FRONT_SERVICE_PATH:-../front-service}:/repos/front-service:ro
+      - ${MOBILE_ANDROID_PATH:-../mobile-android}:/repos/mobile-android:ro
+      - ${MOBILE_IOS_PATH:-../mobile-ios}:/repos/mobile-ios:ro

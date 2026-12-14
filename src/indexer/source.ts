@@ -16,7 +16,8 @@ export function openCommit(repoPath: string, ref: string, fetch: boolean) {
     }
   }
   const commit = git("rev-parse", `${ref}^{commit}`)
-  const files = git("ls-tree", "-r", "--name-only", commit).split("\n")
+  // -z: without it git quotes non-ASCII paths and cat-file cannot find them
+  const files = git("ls-tree", "-r", "-z", "--name-only", commit).split("\0").filter(Boolean)
 
   /** Reads many files in one `git cat-file --batch` call (one process instead of ~1300). */
   function readAll(paths: string[]): Map<string, string> {

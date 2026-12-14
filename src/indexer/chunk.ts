@@ -1,16 +1,16 @@
 import path from "node:path"
 import ts from "typescript"
-import type { Chunk } from "../types.ts"
+import type { FileChunk } from "../types.ts"
 
 type I18n = Record<string, string>
-interface Range {
+export interface Range {
   start: number
   end: number
 }
 
 /** Large symbols are split into parts of about this size (the answer step shows up to 4000 chars). */
 export const TARGET_CHARS = 3000
-const MAX_CHARS = 4000
+export const MAX_CHARS = 4000
 /** Adjacent top-level consts/statements smaller than this are merged into one "group" chunk. */
 const SMALL_CHARS = 200
 /** Type definitions stay standalone even when small: they are what "what values exist?" asks for. */
@@ -88,13 +88,9 @@ export function lineWindows(r: Range, source: string): Range[] {
   return out
 }
 
-/** One range if the symbol fits; otherwise inner units packed into parts of about TARGET_CHARS. */
-function partRanges(node: ts.Statement, whole: Range, source: string): Range[] {
-  if (whole.end - whole.start <= MAX_CHARS) return [whole]
-  const units = innerUnits(node)
-  if (!units?.length) return lineWindows(whole, source)
-
-  const cuts = [whole.start, ...units.map((u) => Math.max(whole.start, u.getFullStart())), whole.end]
+/** Cuts a range at the given positions and packs the pieces into parts of about TARGET_CHARS. */
+export function packPieces(whole: Range, cutPoints: number[], source: string): Range[] {
+  const cuts = [whole.start, ...cutPoints.map((p) => Math.max(whole.start, p)), whole.end]
   const pieces = cuts.slice(1).flatMap((end, i) => {
     const piece = { start: cuts[i], end }
     return end - piece.start > MAX_CHARS ? lineWindows(piece, source) : [piece]
@@ -106,6 +102,14 @@ function partRanges(node: ts.Statement, whole: Range, source: string): Range[] {
     else packed.push({ ...piece })
   }
   return packed
+}
+
+/** One range if the symbol fits; otherwise inner units packed into parts of about TARGET_CHARS. */
+function partRanges(node: ts.Statement, whole: Range, source: string): Range[] {
+  if (whole.end - whole.start <= MAX_CHARS) return [whole]
+  const units = innerUnits(node)
+  if (!units?.length) return lineWindows(whole, source)
+  return packPieces(whole, units.map((u) => u.getFullStart()), source)
 }
 
 /** Local name → "file#ImportedName" for imports that resolve to an indexed file. */
@@ -137,13 +141,13 @@ export interface ChunkContext {
 }
 
 /** Splits one source file into chunks: one per top-level symbol, large ones in parts, small ones merged. */
-export function chunkFile(file: string, source: string, ctx: ChunkContext): Chunk[] {
+export function chunkFile(file: string, source: string, ctx: ChunkContext): FileChunk[] {
   const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind)
   const imports = importMap(sf, file, ctx.resolve)
   const lineOf = (pos: number) => sf.getLineAndCharacterOfPosition(pos).line + 1
 
-  const make = (r: Range, symbol: string, kindName: string, literals: { pos: number; text: string }[], part?: [number, number]): Chunk => {
+  const make = (r: Range, symbol: string, kindName: string, literals: { pos: number; text: string }[], part?: [number, number]): FileChunk => {
     const raw = source.slice(r.start, r.end)
     const lead = raw.length - raw.trimStart().length
     const code = raw.trim()
@@ -167,7 +171,7 @@ export function chunkFile(file: string, source: string, ctx: ChunkContext): Chun
     }
   }
 
-  const chunks: Chunk[] = []
+  const chunks: FileChunk[] = []
   for (const node of sf.statements.filter((n) => !isNoise(n))) {
     const whole = { start: node.getStart(sf, true), end: node.getEnd() }
     const { name, kind: kindName } = symbolOf(node)
@@ -176,21 +180,24 @@ export function chunkFile(file: string, source: string, ctx: ChunkContext): Chun
     const ranges = partRanges(node, whole, source)
     ranges.forEach((r, i) => chunks.push(make(r, name, kindName, literals, ranges.length > 1 ? [i + 1, ranges.length] : undefined)))
   }
-  return mergeSmall(chunks, file, source, sf)
+  return mergeSmall(chunks, file, source, (line) => sf.getPositionOfLineAndCharacter(line - 1, 0))
 }
 
-/** Merges runs of adjacent small non-type chunks ("export const ko = 'ko'" …) into one group chunk. */
-function mergeSmall(chunks: Chunk[], file: string, source: string, sf: ts.SourceFile): Chunk[] {
-  const mergeable = (c: Chunk) => !c.part && !TYPE_KINDS.has(c.kind) && c.code.length < SMALL_CHARS
-  const out: Chunk[] = []
-  let run: Chunk[] = []
+/**
+ * Merges runs of adjacent small non-type chunks ("export const ko = 'ko'" …) into one group chunk.
+ * `lineStart` gives the offset where a 1-based line begins.
+ */
+export function mergeSmall(chunks: FileChunk[], file: string, source: string, lineStart: (line: number) => number): FileChunk[] {
+  const mergeable = (c: FileChunk) => !c.part && !TYPE_KINDS.has(c.kind) && c.code.length < SMALL_CHARS
+  const out: FileChunk[] = []
+  let run: FileChunk[] = []
   const flush = () => {
     if (run.length === 1) out.push(run[0])
     if (run.length > 1) {
       const first = run[0]
       const last = run.at(-1)!
-      const start = sf.getPositionOfLineAndCharacter(first.startLine - 1, 0)
-      const lastLine = sf.getPositionOfLineAndCharacter(last.endLine - 1, 0)
+      const start = lineStart(first.startLine)
+      const lastLine = lineStart(last.endLine)
       const end = source.includes("\n", lastLine) ? source.indexOf("\n", lastLine) : source.length
       const names = run.map((c) => c.symbol)
       out.push({
@@ -207,8 +214,11 @@ function mergeSmall(chunks: Chunk[], file: string, source: string, sf: ts.Source
     run = []
   }
   for (const c of chunks) {
-    if (mergeable(c)) run.push(c)
-    else {
+    if (mergeable(c)) {
+      // 139 one-line color constants in a row would otherwise become one 5,000-char group
+      if (run.length && lineStart(c.endLine) + c.code.length - lineStart(run[0].startLine) > MAX_CHARS) flush()
+      run.push(c)
+    } else {
       flush()
       out.push(c)
     }
@@ -218,7 +228,7 @@ function mergeSmall(chunks: Chunk[], file: string, source: string, sf: ts.Source
 }
 
 /** Splits a markdown file at headings (#, ##, ###), packing sections into chunks of about TARGET_CHARS. */
-export function chunkMarkdown(file: string, source: string): Chunk[] {
+export function chunkMarkdown(file: string, source: string): FileChunk[] {
   const lines = source.split("\n")
   const sections: { heading: string; startLine: number; endLine: number }[] = []
   let inFence = false
@@ -230,7 +240,7 @@ export function chunkMarkdown(file: string, source: string): Chunk[] {
     else sections.at(-1)!.endLine = i + 1
   })
 
-  const chunks: Chunk[] = []
+  const chunks: FileChunk[] = []
   const offsets = [0]
   for (const line of lines) offsets.push(offsets.at(-1)! + line.length + 1)
   const lineStart = (n: number) => offsets[Math.min(n, lines.length + 1) - 1]
@@ -271,7 +281,7 @@ export function chunkMarkdown(file: string, source: string): Chunk[] {
 }
 
 /** Text the embedding and keyword index see: location + code + resolved Korean labels. */
-export function searchText(c: Chunk, maxCodeChars = 6000): string {
+export function searchText(c: FileChunk, maxCodeChars = 6000): string {
   const part = c.part ? ` 부분 ${c.part[0]}/${c.part[1]}` : ""
   const domain = c.domain ? `\n도메인: ${c.domain}` : ""
   const labels = c.i18n.length ? `\n화면 문구(ko):\n${c.i18n.join("\n")}` : ""

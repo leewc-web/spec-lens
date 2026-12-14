@@ -10,7 +10,7 @@ if (!question) {
 const index = CodeIndex.load()
 if (process.env.SEARCH_ONLY) {
   for (const c of await index.search(question, Number(process.env.TOP_K ?? 12))) {
-    console.log(`${c.file}:${c.startLine}  ${c.symbol}`)
+    console.log(`${c.repo}/${c.file}:${c.startLine}  ${c.symbol}`)
   }
 } else {
   let printed = 0

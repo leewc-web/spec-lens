@@ -6,7 +6,7 @@ import { CodeIndex } from "./search/index.ts"
 const UPDATE_EVERY_MS = 1500
 
 const index = CodeIndex.load()
-console.log(`index loaded: ${index.meta.count} chunks @ ${index.meta.commit.slice(0, 9)}`)
+console.log(`index loaded: ${Object.entries(index.metas).map(([repo, m]) => `${repo} ${m.count} chunks @ ${m.commit.slice(0, 9)}`).join(", ")}`)
 
 // Socket Mode: the bot dials out to Slack, so no public URL or open port is needed.
 const app = new bolt.App({

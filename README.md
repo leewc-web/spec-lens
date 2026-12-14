@@ -1,31 +1,43 @@
 # spec-lens
 
-front-service 코드베이스에 대해 슬랙에서 질문하면 코드 근거와 함께 답하는 RAG 봇.
+front-service(웹·웹뷰), mobile-android, mobile-ios 코드베이스에 대해 슬랙에서 질문하면 코드 근거와 함께 답하는 RAG 봇.
 모델은 모두 Ollama로 로컬에서 돌리는 오픈웨이트 모델이라 코드가 외부 API로 나가지 않는다.
 
 ## 구조
 
 ```
-인덱서 (기본값: git fetch 후 origin/main 커밋을 대상으로 실행)
+인덱서 (레포마다 따로 만들고 따로 저장. 기본값: git fetch 후 front-service는 origin/main, 앱 레포는 origin/develop)
   1. 작업 트리가 아니라 커밋에서 파일을 읽음 → 출처 링크의 커밋과 내용이 항상 일치
-     - packages/*/src 의 .ts/.tsx (생성된 types/api/*.d.ts, 테스트, 스토리 제외)
-     - .md 문서 (CONTEXT.md 용어집, docs/adr 등. .claude/.github, static/hosts.md 제외)
-  2. TypeScript AST로 최상위 심볼(enum, type, 함수, 상수 맵…) 단위로 자름. JSDoc 포함
-     - 4,000자가 넘는 심볼(큰 화면 컴포넌트)은 내부 문장 단위로 약 3,000자씩 나눔 ("부분 3/18")
-     - "use client", `export default Name` 같은 의미 없는 문장은 제외
+     - front-service: packages/*/src 의 .ts/.tsx (생성된 types/api/*.d.ts, 테스트, 스토리 제외)
+     - mobile-android: .kt (테스트, debug/, buildSrc/ 제외)
+     - mobile-ios: Modules/, Sources/ 의 .swift (테스트, SwiftGen 생성 파일, Sources/Debug 제외)
+     - .md 문서 (용어집, ADR, 스펙 등. .claude/.github, static/hosts.md 제외)
+  2. 최상위 심볼(enum, type, 함수, 클래스, 상수 맵…) 단위로 자름. 바로 위의 문서 주석 포함
+     - TypeScript: AST로 자름
+     - Kotlin·Swift: 줄 맨 앞에서 시작하는 선언부터 다음 선언 앞까지 (두 앱 레포 파일의 99.9%가 이 규칙으로 나뉨)
+     - 4,000자가 넘는 심볼은 내부 문장(TS)이나 멤버 선언(Kotlin·Swift) 단위로 약 3,000자씩 나눔 ("부분 3/18")
+     - "use client", `export default Name`, import, 파일 머리말은 제외
      - 이웃한 짧은 상수(200자 미만)는 한 청크로 합침. 타입 정의는 짧아도 따로 둠
-  3. 메타데이터: 패키지, 도메인(src/domains|features/<도메인>), import로 참조하는 심볼의 정의 위치
-  4. 청크 안의 i18n 키를 ko/translation.json 의 한글 문구로 풀어서 덧붙임
-  5. 임베딩 → data/chunks.jsonl, data/embeddings.bin, data/meta.json
+  3. 메타데이터: 레포, 패키지, 도메인(기능 폴더), import로 참조하는 심볼의 정의 위치(front-service)
+  4. 청크 안의 화면 문구 키를 한글 문구로 풀어서 덧붙임
+     - front-service: t("KEY") → ko/translation.json
+     - mobile-android: R.string.KEY → values-ko/strings.xml
+     - mobile-ios: L10n.name → 생성 파일에서 키를 찾아 ko.lproj/Localizable.strings
+  5. 파일 머리말의 작성자 표기와 문서 머리의 owner 항목은 지움 (사람 이름이 답변에 나가지 않게)
+  6. 임베딩 → data/<레포>/chunks.jsonl, embeddings.bin, meta.json
+     - 배치마다 이어 쓰므로 중간에 멈춰도 다시 실행하면 멈춘 곳부터 이어감
+     - 새 인덱스가 완성될 때까지 이전 인덱스는 그대로 쓰임
 
 봇 / CLI
-  질문 → 범위 표현("웹뷰" 등)은 패키지 필터로만 쓰고 검색어에서는 뺌
+  질문 → 범위 표현은 필터로만 쓰고 검색어에서는 뺌
+         ("안드로이드"·"iOS" → 레포, "웹뷰"·"웹사이트" 등 → front-service 패키지)
        → 벡터 검색 + BM25 키워드 검색 → 순위 합산(RRF) → 상위 12개 근거
-       → 근거가 import·참조하는 타입/데이터 상수 정의를 최대 6개 더 붙임 (여러 근거가 함께 참조하는 것 우선)
-       → LLM이 근거만으로 답변 → 커밋 SHA 고정 GitHub 링크를 출처로 붙임
+         (두 플랫폼을 함께 물으면 플랫폼마다 6개씩)
+       → 근거가 import·참조하는 타입/데이터 상수 정의를 같은 레포 안에서 최대 6개 더 붙임 (여러 근거가 함께 참조하는 것 우선)
+       → LLM이 근거만으로 답변 → 레포별 커밋 SHA 고정 GitHub 링크를 출처로 붙임
 ```
 
-검색 DB는 없다. 청크 약 5천 개라 봇이 시작할 때 파일을 메모리에 올려 전부 비교한다.
+검색 DB는 없다. 청크 약 1만 8천 개라 봇이 시작할 때 파일을 메모리에 올려 전부 비교한다.
 
 ## Mac에서 실행
 
@@ -38,7 +50,8 @@ ollama pull qwen3.5:35b            # 답변 LLM 22GB
 
 # 2) 인덱싱 + 터미널에서 질문
 npm install
-npm run index                      # REPO_PATH 기본값: ../front-service, INDEX_REF 기본값: origin/main
+npm run index                      # 세 레포 전부. 레포 경로 기본값: ../front-service, ../mobile-android, ../mobile-ios
+npm run index -- mobile-android    # 한 레포만 다시 만들 때
 npm run ask -- "웹뷰의 주문 상태는 뭐뭐 있어?"
 SEARCH_ONLY=1 npm run ask -- "..."  # LLM 없이 검색 결과만 확인
 
@@ -51,9 +64,19 @@ Docker로 띄울 때(Ollama는 위처럼 Mac에서 실행 중이어야 함):
 
 ```bash
 git -C ../front-service fetch      # 컨테이너는 저장소를 읽기 전용으로 마운트해 fetch를 못 하므로 먼저 호스트에서
+git -C ../mobile-android fetch
+git -C ../mobile-ios fetch
 docker compose run --rm indexer    # 인덱싱
 docker compose up -d bot           # 봇
 ```
+
+레포 경로와 인덱싱할 커밋은 환경 변수로 바꾼다.
+
+| 레포 | 경로 | 커밋 (브랜치나 SHA) |
+|---|---|---|
+| front-service | `REPO_PATH` | `INDEX_REF` (기본 `origin/main`) |
+| mobile-android | `ANDROID_REPO_PATH` | `ANDROID_INDEX_REF` (기본 `origin/develop`) |
+| mobile-ios | `IOS_REPO_PATH` | `IOS_INDEX_REF` (기본 `origin/develop`) |
 
 ## 응답 속도 (M4 Pro 48GB 기준)
 
@@ -72,6 +95,7 @@ docker compose up -d bot           # 봇
 
 ## 손볼 곳
 
-- `src/search/index.ts`의 `PACKAGE_ALIASES`: 질문 속 표현("웹뷰", "웹사이트" 등)을 검색할 패키지로 바꾸는 규칙
+- `src/search/index.ts`의 `REPO_ALIASES`, `PACKAGE_ALIASES`: 질문 속 표현("안드로이드", "웹뷰" 등)을 검색할 레포·패키지로 바꾸는 규칙
+- `src/indexer/repos.ts`: 레포별로 읽을 파일, 제외할 파일, 화면 문구 파일 위치
 - `src/answer.ts`의 `SYSTEM`: 답변 형식 규칙
 - 코드가 바뀌면 `npm run index`를 다시 실행하고 봇을 재시작 (전체 재인덱싱은 M4 Pro 기준 약 40분)
