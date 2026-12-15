@@ -16,7 +16,7 @@ if (process.env.SEARCH_ONLY) {
   // Whole lines only: the spacing cleanup can still change the line that is being written.
   let latest = ""
   let printed = 0
-  const { sources } = await answer(index, question, "text", (soFar) => {
+  const { sources, usage } = await answer(index, question, "text", (soFar) => {
     latest = soFar
     const done = soFar.split("\n").slice(0, -1)
     for (const line of done.slice(printed)) console.log(line)
@@ -24,4 +24,7 @@ if (process.env.SEARCH_ONLY) {
   })
   console.log(latest.split("\n").slice(printed).join("\n"))
   console.log(`\n${sources}`)
+  // Time since the process started, so loading the index counts too.
+  const count = (tokens?: number) => tokens?.toLocaleString("en-US") ?? "?"
+  console.log(`\n(${process.uptime().toFixed(1)}초 · 입력 ${count(usage.inputTokens)}토큰 · 출력 ${count(usage.outputTokens)}토큰)`)
 }

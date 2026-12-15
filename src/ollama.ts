@@ -31,8 +31,18 @@ export async function embed(inputs: string[]): Promise<number[][]> {
 // longest real answer measured 1,635 tokens.
 const MAX_REPLY_TOKENS = 4096
 
+/** Token counts as Ollama reports them on the last line of the stream. */
+export interface Usage {
+  inputTokens?: number
+  outputTokens?: number
+}
+
 /** Streams the reply; `onText` receives the whole text so far after each token. */
-export async function chat(system: string, user: string, onText?: (soFar: string) => void): Promise<string> {
+export async function chat(
+  system: string,
+  user: string,
+  onText?: (soFar: string) => void,
+): Promise<{ text: string; usage: Usage }> {
   const res = await fetch(`${config.ollamaUrl}/api/chat`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -54,15 +64,24 @@ export async function chat(system: string, user: string, onText?: (soFar: string
   let text = ""
   let buffered = ""
   let cut = false
+  const usage: Usage = {}
   for await (const piece of res.body.pipeThrough(new TextDecoderStream())) {
     buffered += piece
     const lines = buffered.split("\n")
     buffered = lines.pop() ?? ""
     for (const line of lines.filter(Boolean)) {
-      const msg = JSON.parse(line) as { message?: { content: string }; error?: string; done_reason?: string }
+      const msg = JSON.parse(line) as {
+        message?: { content: string }
+        error?: string
+        done_reason?: string
+        prompt_eval_count?: number
+        eval_count?: number
+      }
       if (msg.error) throw new Error(`Ollama /api/chat: ${msg.error}`)
       text += msg.message?.content ?? ""
       cut ||= msg.done_reason === "length"
+      usage.inputTokens = msg.prompt_eval_count ?? usage.inputTokens
+      usage.outputTokens = msg.eval_count ?? usage.outputTokens
       onText?.(text)
     }
   }
@@ -71,5 +90,5 @@ export async function chat(system: string, user: string, onText?: (soFar: string
     text += "\n\n(답변이 길이 상한에 닿아 여기서 끊겼습니다.)"
     onText?.(text)
   }
-  return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
+  return { text: text.replace(/<think>[\s\S]*?<\/think>/g, "").trim(), usage }
 }

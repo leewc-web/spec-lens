@@ -1,5 +1,5 @@
 import { config } from "./config.ts"
-import { chat } from "./ollama.ts"
+import { chat, type Usage } from "./ollama.ts"
 import type { CodeIndex } from "./search/index.ts"
 import type { Chunk } from "./types.ts"
 
@@ -87,13 +87,13 @@ export async function answer(
   question: string,
   format: Format = "text",
   onPartial?: (soFar: string) => void,
-): Promise<{ body: string; sources: string }> {
+): Promise<{ body: string; sources: string; usage: Usage }> {
   const formatBody = (text: string) => (format === "slack" ? toSlackMrkdwn(tidySpacing(text)) : tidySpacing(text))
   const chunks = withinContext(await index.search(question, config.topK))
-  const reply = await chat(
+  const { text: reply, usage } = await chat(
     SYSTEM,
     `[근거]\n${evidence(chunks)}\n\n[질문]\n${question}`,
     onPartial && ((soFar) => onPartial(formatBody(soFar))),
   )
-  return { body: formatBody(reply), sources: sources(index, chunks, reply, format) }
+  return { body: formatBody(reply), sources: sources(index, chunks, reply, format), usage }
 }
