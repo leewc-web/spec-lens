@@ -27,6 +27,10 @@ export async function embed(inputs: string[]): Promise<number[][]> {
   return embeddings
 }
 
+// Without a cap, a reply that starts repeating itself runs on: one reached ~990k characters. The
+// longest real answer measured 1,635 tokens.
+const MAX_REPLY_TOKENS = 4096
+
 /** Streams the reply; `onText` receives the whole text so far after each token. */
 export async function chat(system: string, user: string, onText?: (soFar: string) => void): Promise<string> {
   const res = await fetch(`${config.ollamaUrl}/api/chat`, {
@@ -37,7 +41,7 @@ export async function chat(system: string, user: string, onText?: (soFar: string
       keep_alive: KEEP_ALIVE,
       stream: true,
       think: false,
-      options: { num_ctx: config.chatContext, temperature: 0.1 },
+      options: { num_ctx: config.chatContext, temperature: 0.1, num_predict: MAX_REPLY_TOKENS },
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -49,16 +53,23 @@ export async function chat(system: string, user: string, onText?: (soFar: string
   // Ollama streams newline-delimited JSON: {"message":{"content":"…"},"done":false}
   let text = ""
   let buffered = ""
+  let cut = false
   for await (const piece of res.body.pipeThrough(new TextDecoderStream())) {
     buffered += piece
     const lines = buffered.split("\n")
     buffered = lines.pop() ?? ""
     for (const line of lines.filter(Boolean)) {
-      const msg = JSON.parse(line) as { message?: { content: string }; error?: string }
+      const msg = JSON.parse(line) as { message?: { content: string }; error?: string; done_reason?: string }
       if (msg.error) throw new Error(`Ollama /api/chat: ${msg.error}`)
       text += msg.message?.content ?? ""
+      cut ||= msg.done_reason === "length"
       onText?.(text)
     }
+  }
+  if (cut) {
+    // Sent through onText too, so a caller that prints the stream as it arrives shows it.
+    text += "\n\n(답변이 길이 상한에 닿아 여기서 끊겼습니다.)"
+    onText?.(text)
   }
   return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
 }

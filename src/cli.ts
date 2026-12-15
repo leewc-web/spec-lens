@@ -13,10 +13,15 @@ if (process.env.SEARCH_ONLY) {
     console.log(`${c.repo}/${c.file}:${c.startLine}  ${c.symbol}`)
   }
 } else {
+  // Whole lines only: the spacing cleanup can still change the line that is being written.
+  let latest = ""
   let printed = 0
   const { sources } = await answer(index, question, "text", (soFar) => {
-    process.stdout.write(soFar.slice(printed))
-    printed = soFar.length
+    latest = soFar
+    const done = soFar.split("\n").slice(0, -1)
+    for (const line of done.slice(printed)) console.log(line)
+    printed = done.length
   })
-  console.log(`\n\n${sources}`)
+  console.log(latest.split("\n").slice(printed).join("\n"))
+  console.log(`\n${sources}`)
 }

@@ -89,8 +89,9 @@ class Bm25 {
   }
 }
 
+const RANKED = 50
 const rankOf = (scores: Map<number, number>, allowed: (id: number) => boolean) =>
-  [...scores].filter(([id]) => allowed(id)).sort((a, b) => b[1] - a[1]).slice(0, 50).map(([id]) => id)
+  [...scores].filter(([id]) => allowed(id)).sort((a, b) => b[1] - a[1]).slice(0, RANKED).map(([id]) => id)
 
 const MAX_EXPANDED = 6
 /**
@@ -198,9 +199,16 @@ export class CodeIndex {
     const keyword = this.bm25.score(topic)
 
     const top = (count: number, allowed: (c: Chunk) => boolean) => {
+      const rankings = [rankOf(dense, (id) => allowed(this.chunks[id])), rankOf(keyword, (id) => allowed(this.chunks[id]))]
       const fused = new Map<number, number>()
-      for (const ranking of [rankOf(dense, (id) => allowed(this.chunks[id])), rankOf(keyword, (id) => allowed(this.chunks[id]))]) {
+      for (const ranking of rankings) {
         ranking.forEach((id, rank) => fused.set(id, (fused.get(id) ?? 0) + 1 / (60 + rank)))
+      }
+      // A chunk in only one list scores as if it sat just past the end of the other. With nothing
+      // for the missing list, the best single-list chunk (1/60) loses to any chunk in both (worst
+      // 2/109), so a top dense hit whose text shares no word with the question could fall out.
+      for (const [id, score] of fused) {
+        if (rankings.filter((ranking) => ranking.includes(id)).length === 1) fused.set(id, score + 1 / (60 + RANKED))
       }
       return [...fused].sort((a, b) => b[1] - a[1]).slice(0, count).map(([id]) => this.chunks[id])
     }
